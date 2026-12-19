@@ -1,0 +1,80 @@
+//@version=5
+indicator("Directional Candle + 0% & 100% Fibo Lines", overlay=true, max_lines_count=200, max_labels_count=200)
+
+// --- INPUT SETTINGS ---
+htf             = input.timeframe("", "Timeframe (Leave blank for Current Chart TF)")
+minDirBodyPts   = input.float(250.0, "Min Directional Body (Points)", minval=1.0)
+minSweepWickPts = input.float(30.0,  "Min Sweep Wick (Points)", minval=0.0)
+extendBars      = input.int(20,      "Extend Fibo Lines (Bars Forward)", minval=1, maxval=200)
+
+// --- COLORS ---
+bullColor       = input.color(color.green, "Bullish Directional Color")
+bearColor       = input.color(color.red,   "Bearish Directional Color")
+
+// --- CONVERT POINTS TO PRICE ---
+pt              = syminfo.mintick
+minBodyPrice    = minDirBodyPts * pt
+minWickPrice    = minSweepWickPts * pt
+
+// --- DIRECTIONAL CANDLE DETECTION FUNCTION ---
+f_detect_dir_candle() =>
+    float o     = open
+    float h     = high
+    float l     = low
+    float c     = close
+    float prevH = high[1]
+    float prevL = low[1]
+    float rng   = h - l
+    float body  = math.abs(c - o)
+
+    // Bullish: Sweeps prior low + strong close above prior high
+    float lowerWick = math.min(o, c) - l
+    bool isBull = rng > 0 and c > o and body >= minBodyPrice and l < prevL and lowerWick >= minWickPrice and c > prevH
+
+    // Bearish: Sweeps prior high + strong close below prior low
+    float upperWick = h - math.max(o, c)
+    bool isBear = rng > 0 and c < o and body >= minBodyPrice and h > prevH and upperWick >= minWickPrice and c < prevL
+
+    int dir = isBull ? 1 : isBear ? -1 : 0
+    // Apply [1] inside the return tuple for non-repainting closed bar values
+    [dir[1], h[1], l[1], time[1]]
+
+// Fetch either current timeframe or chosen HTF
+string targetTF = htf == "" ? timeframe.period : htf
+[dir, cHigh, cLow, cTime] = request.security(syminfo.tickerid, targetTF, f_detect_dir_candle(), barmerge.gaps_off, barmerge.lookahead_on)
+
+bool newSignal = (dir != 0) and (cTime != cTime[1])
+
+// --- PLOT DIRECTIONAL CANDLE & 0% / 100% FIBO LINES ---
+if newSignal
+    bool isBull   = dir == 1
+    color activeC = isBull ? bullColor : bearColor
+
+    // Bullish Fibo: 0% at Low (sweep), 100% at High (target)
+    // Bearish Fibo: 0% at High (sweep), 100% at Low (target)
+    float fib0    = isBull ? cLow  : cHigh
+    float fib100  = isBull ? cHigh : cLow
+
+    int x1 = bar_index
+    int x2 = bar_index + extendBars
+
+    // Draw 0% Fibo Line
+    line.new(x1, fib0, x2, fib0, color=activeC, style=line.style_solid, width=2)
+    label.new(x2, fib0, text="0% (" + str.tostring(fib0, format.mintick) + ")",
+      style=label.style_label_left, color=color.new(activeC, 80), textcolor=activeC, size=size.small)
+
+    // Draw 100% Fibo Line
+    line.new(x1, fib100, x2, fib100, color=activeC, style=line.style_dashed, width=2)
+    label.new(x2, fib100, text="100% (" + str.tostring(fib100, format.mintick) + ")",
+      style=label.style_label_left, color=color.new(activeC, 80), textcolor=activeC, size=size.small)
+
+    // Mark the Directional Candle
+    label.new(x1, isBull ? cLow : cHigh,
+      text=isBull ? "BULL DIR" : "BEAR DIR",
+      style=isBull ? label.style_label_up : label.style_label_down,
+      color=activeC, textcolor=color.white, size=size.tiny)
+
+// --- ALERTS ---
+alertcondition(newSignal and dir == 1,  title="Bullish Directional Candle", message="Bullish Directional Candle detected on {{ticker}}")
+alertcondition(newSignal and dir == -1, title="Bearish Directional Candle", message="Bearish Directional Candle detected on {{ticker}}")
+
