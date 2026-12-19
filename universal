@@ -1,0 +1,102 @@
+//@version=5
+indicator("Universal Directional Candle + 0% & 100% Fibo (Type 1 & Type 2)", overlay=true, max_lines_count=200, max_labels_count=200)
+
+// --- INPUT SETTINGS ---
+htf             = input.timeframe("", "Timeframe (Leave blank for Current Chart TF)")
+enableType1     = input.bool(true,  "Enable universal_type_1 (1-Candle Sweep)")
+enableType2     = input.bool(true,  "Enable universal_type_2 (2-Candle Sweep)")
+atrLength       = input.int(14,     "ATR Length", minval=1)
+minDirBodyAtr   = input.float(0.80, "Min Directional Body (x ATR)", minval=0.01, step=0.05)
+minSweepWickAtr = input.float(0.10, "Min Sweep Wick (x ATR)", minval=0.0, step=0.05)
+extendBars      = input.int(20,     "Extend Fibo Lines (Bars Forward)", minval=1, maxval=200)
+
+// --- COLORS ---
+bullColor       = input.color(color.green, "Bullish Directional Color")
+bearColor       = input.color(color.red,   "Bearish Directional Color")
+bullColorT2     = input.color(color.teal,  "Bullish Type 2 Color")
+bearColorT2     = input.color(color.maroon,"Bearish Type 2 Color")
+
+// --- DIRECTIONAL CANDLE DETECTION FUNCTION ---
+f_detect_dir_candle() =>
+    float o      = open
+    float h      = high
+    float l      = low
+    float c      = close
+    float o1     = open[1]
+    float h1     = high[1]
+    float l1     = low[1]
+    float c1     = close[1]
+    float h2     = high[2]
+    float l2     = low[2]
+    float rng    = h - l
+    float body   = math.abs(c - o)
+    float atrVal = ta.atr(atrLength)
+
+    float minBodyPrice = minDirBodyAtr * atrVal
+    float minWickPrice = minSweepWickAtr * atrVal
+
+    // === universal_type_1 (1-Candle Sweep) ===
+    float lowerWick  = math.min(o, c) - l
+    float upperWick  = h - math.max(o, c)
+    bool isBull1     = enableType1 and not na(atrVal) and rng > 0 and c > o and body >= minBodyPrice and l < l1 and lowerWick >= minWickPrice and c > h1
+    bool isBear1     = enableType1 and not na(atrVal) and rng > 0 and c < o and body >= minBodyPrice and h > h1 and upperWick >= minWickPrice and c < l1
+
+    // === universal_type_2 (2-Candle Sweep) ===
+    // Prior candle [1] sweeps [2] with wick >= minWickPrice; current candle closes past [1] with strong body
+    float prevLowerWick = math.min(o1, c1) - l1
+    float prevUpperWick = h1 - math.max(o1, c1)
+    bool isBull2        = enableType2 and not isBull1 and not na(atrVal) and rng > 0 and c > o and body >= minBodyPrice and l1 < l2 and prevLowerWick >= minWickPrice and c > h1
+    bool isBear2        = enableType2 and not isBear1 and not na(atrVal) and rng > 0 and c < o and body >= minBodyPrice and h1 > h2 and prevUpperWick >= minWickPrice and c < l1
+
+    // Encode direction & type: 1/-1 = Type 1, 2/-2 = Type 2
+    int sigType = isBull1 ? 1 : isBear1 ? -1 : isBull2 ? 2 : isBear2 ? -2 : 0
+
+    // Fibo anchors: Type 1 uses current candle; Type 2 spans both candles
+    float fibLow  = math.abs(sigType) == 2 ? math.min(l, l1) : l
+    float fibHigh = math.abs(sigType) == 2 ? math.max(h, h1) : h
+
+    // Apply [1] inside return tuple for non-repainting closed bar values
+    [sigType[1], fibHigh[1], fibLow[1], time[1]]
+
+// Fetch either current timeframe or chosen HTF
+string targetTF = htf == "" ? timeframe.period : htf
+[sigType, cHigh, cLow, cTime] = request.security(syminfo.tickerid, targetTF, f_detect_dir_candle(), barmerge.gaps_off, barmerge.lookahead_on)
+
+bool newSignal = (sigType != 0) and (cTime != cTime[1])
+
+// --- PLOT DIRECTIONAL CANDLE & 0% / 100% FIBO LINES ---
+if newSignal
+    bool isBull    = sigType > 0
+    bool isType2   = math.abs(sigType) == 2
+    color activeC  = isType2 ? (isBull ? bullColorT2 : bearColorT2) : (isBull ? bullColor : bearColor)
+    string tagText = isType2 ? (isBull ? "BULL T2" : "BEAR T2") : (isBull ? "BULL T1" : "BEAR T1")
+
+    // Bullish Fibo: 0% at Low (sweep), 100% at High (target)
+    // Bearish Fibo: 0% at High (sweep), 100% at Low (target)
+    float fib0   = isBull ? cLow  : cHigh
+    float fib100 = isBull ? cHigh : cLow
+
+    int x1 = bar_index
+    int x2 = bar_index + extendBars
+
+    // Draw 0% Fibo Line
+    line.new(x1, fib0, x2, fib0, color=activeC, style=line.style_solid, width=2)
+    label.new(x2, fib0, text="0% (" + str.tostring(fib0, format.mintick) + ")",
+      style=label.style_label_left, color=color.new(activeC, 80), textcolor=activeC, size=size.small)
+
+    // Draw 100% Fibo Line
+    line.new(x1, fib100, x2, fib100, color=activeC, style=line.style_dashed, width=2)
+    label.new(x2, fib100, text="100% (" + str.tostring(fib100, format.mintick) + ")",
+      style=label.style_label_left, color=color.new(activeC, 80), textcolor=activeC, size=size.small)
+
+    // Mark the Directional Candle
+    label.new(x1, isBull ? cLow : cHigh,
+      text=tagText,
+      style=isBull ? label.style_label_up : label.style_label_down,
+      color=activeC, textcolor=color.white, size=size.tiny)
+
+// --- ALERTS ---
+alertcondition(newSignal and sigType == 1,  title="universal_type_1 Bullish", message="universal_type_1 Bullish Directional Candle on {{ticker}}")
+alertcondition(newSignal and sigType == -1, title="universal_type_1 Bearish", message="universal_type_1 Bearish Directional Candle on {{ticker}}")
+alertcondition(newSignal and sigType == 2,  title="universal_type_2 Bullish", message="universal_type_2 Bullish 2-Candle Sweep on {{ticker}}")
+alertcondition(newSignal and sigType == -2, title="universal_type_2 Bearish", message="universal_type_2 Bearish 2-Candle Sweep on {{ticker}}")
